@@ -77,3 +77,28 @@ class TLLogMultiSimLLCChipletRocketConfig extends Config(
   new chipyard.harness.WithMultiChip(1,
     new chipyard.tllog.WithTLMultiChipMessageLog(links = LLCChipletLinks.links) ++
     new LLCChipletConfig))
+
+// Two cache levels in one chip
+//   core ─ L1s ─ sbus ─ L2 (ProbableInclusiveCache, 16 KiB) ─ L3 (InclusiveCache, 16 lines) ─ cork ─ DRAM
+// The tiny L3 keeps taking lines back from the L2, so even hello.riscv exercises outer probes.
+// Edges: c0.L2 (into the L2), c0.L3 (into the L3), c0.cork, c0.dram.
+//   make CONFIG=TLLogTwoLevelRocketConfig run-binary BINARY=../../tests/build/hello.riscv LOADMEM=1
+//   make CONFIG=TLLogTwoLevelDualRocketConfig run-binary BINARY=../../tests/build/pingpong.riscv LOADMEM=1
+object TwoLevel {
+  import chipyard.numa.{InclusiveCacheLevelParams, WithTwoLevelInclusiveCache}
+  def caches = new WithTwoLevelInclusiveCache(
+    inner = InclusiveCacheLevelParams(nWays = 4, capacityKB = 16),
+    outer = InclusiveCacheLevelParams(nWays = 2, capacityKB = 1))  // 2 ways x 8 sets = 16 lines
+  def log = new chipyard.tllog.WithTLMultiChipMessageLog(names =
+    chipyard.tllog.TLMultiChipMessageLog.defaultNames + ("ProbableInclusiveCache" -> "L2") + ("InclusiveCache" -> "L3"))
+}
+ 
+class TLLogTwoLevelRocketConfig extends Config(
+  TwoLevel.log ++
+  TwoLevel.caches ++
+  new SimpleL2RocketConfig)
+ 
+class TLLogTwoLevelDualRocketConfig extends Config(
+  TwoLevel.log ++
+  TwoLevel.caches ++
+  new DualL2RocketConfig)

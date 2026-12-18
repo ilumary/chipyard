@@ -90,6 +90,7 @@ add_executable(multi-ctc-test multi-ctc-test.c)
 add_executable(triple-chiplet triple-chiplet.c)
 add_executable(pingpong pingpong.c)
 add_executable(pingpong_numa pingpong_numa.c)
+add_executable(numa_evict numa_evict.c)
 
 # Work around the broken _REENT_SMALL exit path in the GCC 16 nano Newlib
 # shipped by the conda toolchain.
@@ -97,7 +98,7 @@ set(NANO_TEST_TARGETS
     pwm blkdev accum charcount nic-loopback big-blkdev pingd
     streaming-passthrough streaming-fir nvdla spiflashread spiflashwrite
     fft gcd hello mt-hello symmetric ctc-test multi-ctc-test triple-chiplet
-    pingpong pingpong_numa)
+    pingpong pingpong_numa numa_evict)
 foreach(target IN LISTS NANO_TEST_TARGETS)
     set_property(TARGET ${target} APPEND PROPERTY SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/atexit-workaround.c)
@@ -147,6 +148,7 @@ add_dump_target(multi-ctc-test)
 add_dump_target(triple-chiplet)
 add_dump_target(pingpong)
 add_dump_target(pingpong_numa)
+add_dump_target(numa_evict)
 
 # Add custom command to generate spiflash.img from spiflash.py
 add_custom_command(
