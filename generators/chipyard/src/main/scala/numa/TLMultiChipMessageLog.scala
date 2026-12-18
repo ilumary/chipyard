@@ -84,10 +84,11 @@ object TLMultiChipMessageLog {
   // Class name of the receiving module -> short name used in edge ids.
   val defaultNames: Map[String, String] = Map(
     "InclusiveCache" -> "L2",
-    "TLCacheCork"    -> "cork",
-    "TLToAXI4"       -> "dram",
-    "TLSerdesser"    -> "link",
-    "TLBroadcast"    -> "hub")
+    "TLCacheCork" -> "cork",
+    "TLToAXI4" -> "dram",
+    "TLSerdesser" -> "link",
+    "TLBroadcast" -> "hub",
+    "ProbableInclusiveCache" -> "L2p")
 
   case class ClientInfo(idx: Int, lo: Int, hi: Int, name: String, kind: String, probe: Boolean,
                         node: String, port: Option[Int], slot: Option[Int], peer: Option[String])
