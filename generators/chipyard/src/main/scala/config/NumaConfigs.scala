@@ -24,15 +24,33 @@ import testchipip.soc.OBUS
 //                        ┌─ L2p ─ obus ─ serial-TL 1 ══╝
 //     chip 1: L1 ─ sbus ─┴─ L2 ─ cork ─ local DRAM
 //
-// ---------------------------------------------------------------------------------------
+// The chip-to-chip link: width, clock and one-way latency, used for the PHYs on both ends and for
+// the delay in the harness, so the three can never disagree.
+//
+//   phitWidth    bits per link cycle. 128 holds a whole TileLink beat (at most 88 bits here), so
+//                every beat is one flit and costs 2 link cycles on the wire (a header phit naming
+//                the channel, then the flit). A 64 B line (header beat + 8 data beats) takes 18.
+//                Wider does not help: a beat never takes less than 2 cycles.
+//   freqMHz      link clock, the chips' own 500 MHz, so one link cycle is one core cycle (2 ns).
+//   delayCycles  one-way latency (WithDelayedMultiChipSerialTL), in link
+//                cycles. Stands for the PHY, link layer and controller latency of a real CXL link,
+//                which the serial-TL model does not have.
+//   flitBufferSz receive buffer per channel, in flits = the sender's credits. A channel can have
+//                at most this many flits in flight per credit round trip, which is about
+//                2 * delayCycles + 20 link cycles.
+
+case class NumaLink(phitWidth: Int = 128, freqMHz: Int = 500, delayCycles: Int = 0) {
+  require(delayCycles >= 0)
+  def flitBufferSz: Int = delayCycles + 32
+  def phy = testchipip.serdes.CreditedSourceSyncSerialPhyParams(
+    phitWidth = phitWidth, flitWidth = phitWidth, freqMHz = freqMHz, flitBufferSz = flitBufferSz)
+}
 
 object NumaParams {
-  val windowBase = BigInt("100000000", 16)  // 0x1_0000_0000
-  val windowSize = BigInt("10000000", 16)   // 256 MiB
+  val windowBase = BigInt("100000000", 16) // 0x1_0000_0000
+  val windowSize = BigInt("10000000", 16) // 256 MiB
 
-  // Chip-to-chip link: 16 bits per link cycle at the chips' 500 MHz.
-  // (Chipyard's default is 4 bits at 100 MHz, about 20x slower.) Same on both ends.
-  def c2cPhy = testchipip.serdes.CreditedSourceSyncSerialPhyParams(phitWidth = 16, freqMHz = 500)
+  val link = NumaLink(delayCycles = 3)
 
   // Chip-to-chip links as (chipA, portA, chipB, portB). Used both for the harness wiring
   // and by the logger, so the two can never disagree.
@@ -46,14 +64,17 @@ object NumaParams {
 
 class NumaComputeChipConfig(
   withL2p: Boolean = true,
-  l2p: chipyard.numa.InclusiveCacheLevelParams = chipyard.numa.InclusiveCacheLevelParams(nWays = 4, capacityKB = 16)
+  l2p: chipyard.numa.InclusiveCacheLevelParams = chipyard.numa.InclusiveCacheLevelParams(nWays = 4, capacityKB = 16),
+  link: NumaLink = NumaParams.link
 ) extends Config(
   new testchipip.soc.WithChipIdPin ++                                  // chip ID readable at 0x2000
   new chipyard.harness.WithSerialTLTiedOff(tieoffs = Some(Seq(1))) ++  // tie off port 1 if simulated alone
   new testchipip.serdes.WithSerialTL(Seq(
-    testchipip.serdes.SerialTLParams(                                   // port 0: harness / fesvr, as in AbstractConfig
+    testchipip.serdes.SerialTLParams( // port 0: harness / fesvr, as in AbstractConfig
       client = Some(testchipip.serdes.SerialTLClientParams(totalIdBits = 4)),
       phyParams = testchipip.serdes.DecoupledExternalSyncSerialPhyParams(phitWidth = 32, flitWidth = 32),
+      // fesvr's requests can reach both the local L2 and port 1's window. Without the L2p they
+      // hand out 256 + a few sink IDs, which needs 9 bits; the default link format has 8.
       bundleParams = testchipip.serdes.TLSerdesser.STANDARD_TLBUNDLE_PARAMS.copy(sinkBits = 9)),
     testchipip.serdes.SerialTLParams( // port 1: to the memory chip
       manager = Some(testchipip.serdes.SerialTLManagerParams(
@@ -62,40 +83,43 @@ class NumaComputeChipConfig(
           size    = NumaParams.windowSize)),
         slaveWhere = OBUS,
         isMemoryDevice = true)),
-      phyParams = NumaParams.c2cPhy))) ++
+      phyParams = link.phy))) ++
   (if (withL2p) new chipyard.numa.WithCachedOffchipBusClient(SBUS, l2p) // sbus -> L2p -> obus
-   else         new testchipip.soc.WithOffchipBusClient(SBUS)) ++        // sbus -> obus
+   else         new testchipip.soc.WithOffchipBusClient(SBUS)) ++ // sbus -> obus
   new testchipip.soc.WithOffchipBus ++
-  new SimpleL2RocketConfig) // core, local L2, local DRAM
+  new SimpleL2RocketConfig)                                            // core, local L2, local DRAM
 
 class NumaMemoryChipConfig(
-  ports: Int = 2,        // one serial-TL port per compute chip
+  ports: Int = 2,
   l3Ways: Int = 8,
-  l3KB: Int = 512        // L3 capacity; sets = l3KB * 1024 / (64 * l3Ways)
+  l3KB: Int = 512,
+  link: NumaLink = NumaParams.link
 ) extends Config(
-  new chipyard.harness.WithSerialTLTiedOff ++ // no fesvr here; overridden by the chip-to-chip links
+  new chipyard.harness.WithSerialTLTiedOff ++ // no fesvr here, overridden by the chip-to-chip links
   new testchipip.serdes.WithSerialTL(Seq.fill(ports)( // port i: from a compute chip
     testchipip.serdes.SerialTLParams(
       client = Some(testchipip.serdes.SerialTLClientParams(supportsProbe = true)),
-      phyParams = NumaParams.c2cPhy))) ++
+      phyParams = link.phy))) ++
   new freechips.rocketchip.subsystem.WithInclusiveCache(nWays = l3Ways, capacityKB = l3KB) ++ // L3, replaces NoCoresConfig's BroadcastHub
   new freechips.rocketchip.subsystem.WithNBanks(1) ++
   new freechips.rocketchip.subsystem.WithExtMemSize((1L << 30) * 4) ++ // 4 GiB at 0x8000_0000, contains the window
   new chipyard.NoCoresConfig)
 
-// A whole system: chip i gets chips(i); links as in NumaParams; the simulation ends when all
-// compute chips (the ones with fesvr) have exited.
-class NumaSystem(chips: Seq[Parameters], links: Seq[(Int, Int, Int, Int)], computeChips: Seq[Int]) extends Config(
+// a whole system
+class NumaSystem(
+  chips: Seq[Parameters],
+  links: Seq[(Int, Int, Int, Int)],
+  computeChips: Seq[Int],
+  link: NumaLink = NumaParams.link
+) extends Config(
   new chipyard.harness.WithAbsoluteFreqHarnessClockInstantiator ++
   new chipyard.harness.WithCustomSuccessFn(cs => computeChips.map(i => cs(i)).reduce(_ && _)) ++
   links.map { case (a, pa, b, pb) =>
-    new chipyard.harness.WithMultiChipSerialTL(chip0 = a, chip1 = b, chip0portId = pa, chip1portId = pb): Parameters
+    new chipyard.numa.WithDelayedMultiChipSerialTL(chip0 = a, chip1 = b, chip0portId = pa, chip1portId = pb,
+      delayCycles = link.delayCycles): Parameters
   }.reduce(_ ++ _) ++
   chips.zipWithIndex.map { case (c, i) => new chipyard.harness.WithMultiChip(i, c): Parameters }.reduce(_ ++ _))
 
-// The machine-readable TileLink log (numa/TLMultiChipMessageLog.scala).
-// Edge ids: c<chip>.L2 / .L2p / .cork / .dram / .link on compute chips, c<chip>.L3 / .cork / .dram
-// on the memory chip.
 object NumaLog {
   import chipyard.tllog.{TLMultiChipMessageLog, WithTLMultiChipMessageLog}
   def compute(links: Seq[(Int, Int, Int, Int)]) = new WithTLMultiChipMessageLog(links = links)
@@ -126,3 +150,13 @@ class TLLogNumaSingleHostConfig extends NumaSystem(
   Seq(NumaLog.compute(NumaParams.singleHostLinks) ++ new NumaComputeChipConfig,
       NumaLog.memory(NumaParams.singleHostLinks)  ++ new NumaMemoryChipConfig(ports = 1, l3Ways = 2, l3KB = 1)),
   NumaParams.singleHostLinks, computeChips = Seq(0))
+
+// Link calibration: one compute chip and the full-size memory chip no log.
+class NumaCalib(link: NumaLink) extends NumaSystem(
+  Seq(new NumaComputeChipConfig(link = link),
+      new NumaMemoryChipConfig(ports = 1, link = link)),
+  NumaParams.singleHostLinks, computeChips = Seq(0), link = link)
+
+class NumaCalibDelay0Config extends NumaCalib(NumaParams.link.copy(delayCycles = 0))
+class NumaCalibDelay64Config extends NumaCalib(NumaParams.link.copy(delayCycles = 64))
+class NumaCalibConfig extends NumaCalib(NumaParams.link)
