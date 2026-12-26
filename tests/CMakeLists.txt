@@ -164,3 +164,30 @@ add_custom_command(
 add_custom_target(spiflash_img ALL
     DEPENDS ${CMAKE_BINARY_DIR}/spiflash.img
 )
+
+# NUMA benchmarks (numa_rt.h)
+# Every benchmark is built once per setup from the same source, together with the runtime:
+#   <name>.single.riscv for BenchSingleChipConfig
+#   <name>.numa.riscv for BenchNumaConfig
+# plus <name>.single.dump and <name>.numa.dump
+# Build both: cmake --build ./build/ --target <name>.single <name>.numa
+ 
+set(NUMA_CORES_PER_CHIP 2)   # must match NumaParams.coresPerChip in config/NumaConfigs.scala
+ 
+function(add_numa_bench name)
+    foreach(setup SINGLE NUMA)
+        string(TOLOWER ${setup} suffix)
+        set(target ${name}.${suffix})
+        add_executable(${target} ${name}.c numa_rt.c)
+
+        target_compile_definitions(${target} PRIVATE RT_SETUP_${setup} RT_CORES_PER_CHIP=${NUMA_CORES_PER_CHIP})
+
+        set_property(TARGET ${target} APPEND PROPERTY SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/atexit-workaround.c)
+        set_property(TARGET ${target} APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--wrap=atexit")
+
+        add_dump_target(${target})
+    endforeach()
+endfunction()
+
+add_numa_bench(numa_rt_test)
+

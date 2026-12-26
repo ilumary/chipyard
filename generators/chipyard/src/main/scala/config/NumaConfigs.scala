@@ -8,21 +8,23 @@ import testchipip.soc.OBUS
 // ---------------------------------------------------------------------------------------
 // NUMA system from chips connected by serial-TL.
 //
-//   compute chip (NumaComputeChipConfig):
-//     Rocket + L1s, local L2 + 256 MiB local DRAM at 0x8000_0000 (same as SimpleL2RocketConfig),
-//     plus a coherent window 0x1_0000_0000 .. 0x1_0FFF_FFFF that lives on the memory chip.
-//     withL2p = true:  the window goes through the L2p, a ProbableInclusiveCache between the sbus and
-//                      the off-chip bus (WithCachedOffchipBusClient, numa/ProbableInclusiveCacheConfigs.scala)
-//     withL2p = false: the L1s Acquire window lines directly over the link (the step-2 setup)
+//   compute chip = ComputeChipConfig(cores) + an attachment to the shared memory:
+//     ComputeChipConfig: n Rocket cores + L1s, local L2, 256 MiB local DRAM at 0x8000_0000,
+//     chip-ID register, serial-TL port 0 to fesvr.
+//     WithTLSharedWindow: a coherent window 0x1_0000_0000 .. 0x1_0FFF_FFFF that lives on the
+//     memory chip, reached over serial-TL port 1.
+//       withL2p = true:  through the L2p, a ProbableInclusiveCache between the sbus and the
+//                        off-chip bus (WithCachedOffchipBusClient, numa/ProbableInclusiveCacheConfigs.scala)
+//       withL2p = false: the L1s Acquire window lines directly over the link (the step-2 setup)
 //   memory chip (NumaMemoryChipConfig):
-//     no cores; one serial-TL client port per compute chip; InclusiveCache as L3;
+//     no cores. one serial-TL client port per compute chip; InclusiveCache named as L3.
 //     4 GiB DRAM at 0x8000_0000, which contains the window.
 //
-//     chip 0: L1 ─ sbus ─┬─ L2 ─ cork ─ local DRAM
-//                        └─ L2p ─ obus ─ serial-TL 1 ══╗
-//                                                      ╠══ chip 2: serial-TL 0/1 ─ fbus ─ sbus ─ L3 ─ cork ─ DRAM
-//                        ┌─ L2p ─ obus ─ serial-TL 1 ══╝
-//     chip 1: L1 ─ sbus ─┴─ L2 ─ cork ─ local DRAM
+//     chip 0: L1s ─ sbus ─┬─ L2 ─ cork ─ local DRAM
+//                         └─ L2p ─ obus ─ serial-TL 1 ══╗
+//                                                       ╠══ chip 2: serial-TL 0/1 ─ fbus ─ sbus ─ L3 ─ cork ─ DRAM
+//                         ┌─ L2p ─ obus ─ serial-TL 1 ══╝
+//     chip 1: L1s ─ sbus ─┴─ L2 ─ cork ─ local DRAM
 //
 // The chip-to-chip link: width, clock and one-way latency, used for the PHYs on both ends and for
 // the delay in the harness, so the three can never disagree.
@@ -30,7 +32,6 @@ import testchipip.soc.OBUS
 //   phitWidth    bits per link cycle. 128 holds a whole TileLink beat (at most 88 bits here), so
 //                every beat is one flit and costs 2 link cycles on the wire (a header phit naming
 //                the channel, then the flit). A 64 B line (header beat + 8 data beats) takes 18.
-//                Wider does not help: a beat never takes less than 2 cycles.
 //   freqMHz      link clock, the chips' own 500 MHz, so one link cycle is one core cycle (2 ns).
 //   delayCycles  one-way latency (WithDelayedMultiChipSerialTL), in link
 //                cycles. Stands for the PHY, link layer and controller latency of a real CXL link,
@@ -50,52 +51,84 @@ object NumaParams {
   val windowBase = BigInt("100000000", 16) // 0x1_0000_0000
   val windowSize = BigInt("10000000", 16) // 256 MiB
 
-  val link = NumaLink(delayCycles = 3)
+  val link = NumaLink(delayCycles = 3) // set by calibration so that remote DRAM is ~2.2 times slower than local DRAM
 
   // Chip-to-chip links as (chipA, portA, chipB, portB). Used both for the harness wiring
   // and by the logger, so the two can never disagree.
   val links: Seq[(Int, Int, Int, Int)] = Seq(
-    (0, 1, 2, 0),   // chip 0 port 1 <-> chip 2 port 0
-    (1, 1, 2, 1))   // chip 1 port 1 <-> chip 2 port 1
+    (0, 1, 2, 0), // chip 0 port 1 <-> chip 2 port 0
+    (1, 1, 2, 1)) // chip 1 port 1 <-> chip 2 port 1
 
   // One compute chip (0) and the memory chip (1)
   val singleHostLinks: Seq[(Int, Int, Int, Int)] = Seq((0, 1, 1, 0))
+
+  // Cores per compute chip in the benchmark setups. tests/CMakeLists.txt has the same number
+  // (NUMA_CORES_PER_CHIP), because the benchmark binaries are built for a fixed thread count.
+  val coresPerChip = 2
 }
 
-class NumaComputeChipConfig(
-  withL2p: Boolean = true,
-  l2p: chipyard.numa.InclusiveCacheLevelParams = chipyard.numa.InclusiveCacheLevelParams(nWays = 4, capacityKB = 16),
-  link: NumaLink = NumaParams.link
-) extends Config(
-  new testchipip.soc.WithChipIdPin ++                                  // chip ID readable at 0x2000
-  new chipyard.harness.WithSerialTLTiedOff(tieoffs = Some(Seq(1))) ++  // tie off port 1 if simulated alone
+// The compute chip:
+//   n Rocket cores ("Huge": 32 KiB L1 I$ and D$ each, FPU), system bus,
+//   local L2 (InclusiveCache, 8 ways, 512 KiB, 1 bank) -> cork -> 256 MiB DRAM at 0x8000_0000,
+//   chip-ID register at 0x2000 (0 when the chip is simulated alone),
+//   serial-TL port 0 to the test harness (fesvr), as in AbstractConfig.
+class ComputeChipConfig(cores: Int) extends Config(
+  new testchipip.soc.WithChipIdPin ++
   new testchipip.serdes.WithSerialTL(Seq(
-    testchipip.serdes.SerialTLParams( // port 0: harness / fesvr, as in AbstractConfig
+    testchipip.serdes.SerialTLParams( // port 0: harness / fesvr
       client = Some(testchipip.serdes.SerialTLClientParams(totalIdBits = 4)),
       phyParams = testchipip.serdes.DecoupledExternalSyncSerialPhyParams(phitWidth = 32, flitWidth = 32),
-      // fesvr's requests can reach both the local L2 and port 1's window. Without the L2p they
-      // hand out 256 + a few sink IDs, which needs 9 bits; the default link format has 8.
-      bundleParams = testchipip.serdes.TLSerdesser.STANDARD_TLBUNDLE_PARAMS.copy(sinkBits = 9)),
-    testchipip.serdes.SerialTLParams( // port 1: to the memory chip
+      bundleParams = testchipip.serdes.TLSerdesser.STANDARD_TLBUNDLE_PARAMS.copy(sinkBits = 9)))) ++
+  new freechips.rocketchip.subsystem.WithInclusiveCache(nWays = 8, capacityKB = 512) ++
+  new freechips.rocketchip.subsystem.WithNBanks(1) ++
+  new freechips.rocketchip.subsystem.WithExtMemSize(BigInt(256) << 20) ++
+  new freechips.rocketchip.subsystem.WithNMemoryChannels(1) ++
+  new freechips.rocketchip.rocket.WithNHugeCores(cores) ++
+  new chipyard.config.AbstractConfig)
+
+// Adds one more serial-TL port after the ones configured below (to the right of) this fragment.
+class WithAdditionalSerialTL(params: testchipip.serdes.SerialTLParams) extends Config((site, here, up) => {
+  case testchipip.serdes.SerialTLKey => up(testchipip.serdes.SerialTLKey) :+ params
+})
+
+// A compute chip's attachment to the shared memory over serial-TL: port 1 is a coherent
+// manager for the window, reached from the sbus through the off-chip bus, with the L2p in between
+// (withL2p) or not.
+class WithTLSharedWindow(
+  link: NumaLink = NumaParams.link,
+  withL2p: Boolean = true,
+  l2p: chipyard.numa.InclusiveCacheLevelParams = chipyard.numa.InclusiveCacheLevelParams(nWays = 4, capacityKB = 16)
+) extends Config(
+  new chipyard.harness.WithSerialTLTiedOff(tieoffs = Some(Seq(1))) ++ // tie off port 1 if simulated alone
+  new WithAdditionalSerialTL( // port 1: to the memory chip
+    testchipip.serdes.SerialTLParams(
       manager = Some(testchipip.serdes.SerialTLManagerParams(
-        cohParams = Seq(testchipip.serdes.ManagerCOHParams( // coherent: may be Acquired, sends probes
+        cohParams = Seq(testchipip.serdes.ManagerCOHParams( // use manager, so its coherent: may be Acquired, sends probes
           address = NumaParams.windowBase,
           size    = NumaParams.windowSize)),
         slaveWhere = OBUS,
         isMemoryDevice = true)),
-      phyParams = link.phy))) ++
+      phyParams = link.phy)) ++
   (if (withL2p) new chipyard.numa.WithCachedOffchipBusClient(SBUS, l2p) // sbus -> L2p -> obus
    else         new testchipip.soc.WithOffchipBusClient(SBUS)) ++ // sbus -> obus
-  new testchipip.soc.WithOffchipBus ++
-  new SimpleL2RocketConfig)                                            // core, local L2, local DRAM
+  new testchipip.soc.WithOffchipBus)
 
-class NumaMemoryChipConfig(
-  ports: Int = 2,
-  l3Ways: Int = 8,
-  l3KB: Int = 512,
+class NumaComputeChipConfig(
+  cores: Int = 1,
+  withL2p: Boolean = true,
+  l2p: chipyard.numa.InclusiveCacheLevelParams = chipyard.numa.InclusiveCacheLevelParams(nWays = 4, capacityKB = 16),
   link: NumaLink = NumaParams.link
 ) extends Config(
-  new chipyard.harness.WithSerialTLTiedOff ++ // no fesvr here, overridden by the chip-to-chip links
+  new WithTLSharedWindow(link, withL2p, l2p) ++
+  new ComputeChipConfig(cores))
+
+class NumaMemoryChipConfig(
+  ports: Int = 2, // one serial-TL port per compute chip
+  l3Ways: Int = 8,
+  l3KB: Int = 512, // L3 capacity; sets = l3KB * 1024 / (64 * l3Ways)
+  link: NumaLink = NumaParams.link
+) extends Config(
+  new chipyard.harness.WithSerialTLTiedOff ++ // no fesvr here; overridden by the chip-to-chip links
   new testchipip.serdes.WithSerialTL(Seq.fill(ports)( // port i: from a compute chip
     testchipip.serdes.SerialTLParams(
       client = Some(testchipip.serdes.SerialTLClientParams(supportsProbe = true)),
@@ -128,6 +161,36 @@ object NumaLog {
     links = links)
 }
 
+// ---- Benchmark setups ---------------------------------------------------------------------
+// Both use the same compute chip (ComputeChipConfig) and run the same benchmark sources, built
+// once per setup (tests/numa_rt.h). The NUMA binaries must later run unchanged on the CXL setup,
+// so that setup has to keep everything the binaries see: compute chips 0 and 1 with coresPerChip
+// cores each, local DRAM, the chip-ID register, and a coherent, cacheable window at
+// 0x1_0000_0000 that supports atomics.
+//   BenchSingleChipConfig: the same number of cores (2 * coresPerChip) on one chip, all memory
+//     local: what the benchmarks reach without a chip-to-chip link.
+//   BenchNumaConfig: coresPerChip cores on each of two compute chips, shared data in the window
+//     on the memory chip, over the calibrated link (NumaParams.link).
+class BenchSingleChipConfig extends Config(
+  new ComputeChipConfig(cores = 2 * NumaParams.coresPerChip))
+
+class BenchNumaConfig extends NumaSystem(
+  Seq(new NumaComputeChipConfig(cores = NumaParams.coresPerChip),
+      new NumaComputeChipConfig(cores = NumaParams.coresPerChip),
+      new NumaMemoryChipConfig),
+  NumaParams.links, computeChips = Seq(0, 1))
+
+class TLLogBenchSingleChipConfig extends Config(
+  new chipyard.tllog.WithTLMultiChipMessageLog ++
+  new BenchSingleChipConfig)
+
+class TLLogBenchNumaConfig extends NumaSystem(
+  Seq(NumaLog.compute(NumaParams.links) ++ new NumaComputeChipConfig(cores = NumaParams.coresPerChip),
+      NumaLog.compute(NumaParams.links) ++ new NumaComputeChipConfig(cores = NumaParams.coresPerChip),
+      NumaLog.memory(NumaParams.links)  ++ new NumaMemoryChipConfig),
+  NumaParams.links, computeChips = Seq(0, 1))
+
+// dev and calibration setups with 1 core per compute chip
 class NumaSystemConfig extends NumaSystem(
   Seq(new NumaComputeChipConfig, new NumaComputeChipConfig, new NumaMemoryChipConfig),
   NumaParams.links, computeChips = Seq(0, 1))

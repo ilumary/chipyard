@@ -33,3 +33,4 @@ tests/build/
 conda-reqs/chipyard-base.yaml.bak
 .conda-base/
 .nix-setup-done
+bench-results/
