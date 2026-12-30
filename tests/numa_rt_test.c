@@ -8,8 +8,6 @@
 
 #include "numa_rt.h"
 
-const char bench_name[] = "rt_test";
-
 #define ROUNDS 32 // barrier rounds checked
 #define BARRIERS 64 // barriers timed
 #define INCS 64 // atomic increments per thread, timed

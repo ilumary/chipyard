@@ -1,0 +1,65 @@
+# config for scripts/run-bench.py
+
+[machine]
+threads = 64 # hardware threads the simulations may use at once
+build_threads = 32 # parallel jobs per build
+results = "bench-results"  # each run writes to <results>/<date>-<time>, relative to Chipyard
+
+# ---- setups: a simulator and the benchmark binaries it runs -------------------------------------
+# binary   "single" or "numa": the build of the benchmarks that runs here (CXL will run "numa")
+# threads  Verilator threads per simulation; changing it rebuilds that simulator once
+# verbose  +verbose: instruction trace, and the TileLink log on TLLog configs
+# The setup's name is the "setup" in the results.
+
+[setup.single]
+config = "BenchSingleChipConfig"
+binary = "single"
+threads = 4
+
+[setup.numa]
+config = "BenchNumaConfig"
+binary = "numa"
+threads = 8
+
+[setup.single-log]
+config  = "TLLogBenchSingleChipConfig"
+binary  = "single"
+threads = 4
+verbose = true
+
+[setup.numa-log]
+config  = "TLLogBenchNumaConfig"
+binary  = "numa"
+threads = 8
+verbose = true
+
+# ---- benchmarks: settings per benchmark, names as in add_numa_bench (tests/CMakeLists.txt) ------
+# A benchmark built in parts (e.g. stream) gives its settings to every part.
+
+[bench.numa_rt_test]
+max_cycles = 2_000_000
+
+[bench.handoff]
+max_cycles = 4_000_000
+
+[bench.stream]
+max_cycles = 40_000_000
+
+# ---- profiles: what to run, run-bench.py -p <name> ----------------------------------------------
+# Settings: the chosen profile's, then the benchmark's, then profile.default's.
+# benchmarks  names as in add_numa_bench. one part of a benchmark as <name>__<part>
+# setups      setups to run each benchmark on
+# max_cycles  cycle limit per simulation, in chip cycles (500 MHz, as in the [BENCH] records)
+# sim_flags   extra simulator flags
+
+[profile.default]
+benchmarks = ["numa_rt_test", "handoff", "stream"]
+setups = ["single", "numa"]
+max_cycles = 100_000_000
+sim_flags = []
+
+[profile.debug]
+benchmarks = ["handoff"]
+setups = ["numa-log"]
+max_cycles = 2_000_000
+sim_flags = ["+tilelink_timeout=100000"]

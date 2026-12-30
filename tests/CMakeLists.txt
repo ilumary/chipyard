@@ -165,29 +165,58 @@ add_custom_target(spiflash_img ALL
     DEPENDS ${CMAKE_BINARY_DIR}/spiflash.img
 )
 
-# NUMA benchmarks (numa_rt.h)
+#################################
+# Benchmarks
+#################################
 # Every benchmark is built once per setup from the same source, together with the runtime:
-#   <name>.single.riscv for BenchSingleChipConfig
-#   <name>.numa.riscv for BenchNumaConfig
-# plus <name>.single.dump and <name>.numa.dump
-# Build both: cmake --build ./build/ --target <name>.single <name>.numa
- 
+#   <name>.single.riscv  for BenchSingleChipConfig
+#   <name>.numa.riscv    for BenchNumaConfig, and unchanged for the CXL setup later
+#
+#   add_numa_bench(<name> [PART <part>] [SOURCE <file.c>] [DEFINES <macro>=<value> ...])
+# SOURCE defaults to <name>.c. The [BENCH] records carry <name> (RT_BENCH_NAME).
+# With SOURCE and DEFINES, a variant of a benchmark (e.g. a smaller problem size) gets its own
+# name.
+#
+# numa-benches.txt in the build directory lists every benchmark for the run script, one line
+# each: "<name> <target name without .single/.numa>".
+
 set(NUMA_CORES_PER_CHIP 2)   # must match NumaParams.coresPerChip in config/NumaConfigs.scala
- 
+set(NUMA_BENCH_LIST ${CMAKE_CURRENT_BINARY_DIR}/numa-benches.txt)
+file(WRITE ${NUMA_BENCH_LIST} "")
+
 function(add_numa_bench name)
-    foreach(setup SINGLE NUMA)
-        string(TOLOWER ${setup} suffix)
-        set(target ${name}.${suffix})
-        add_executable(${target} ${name}.c numa_rt.c)
-
-        target_compile_definitions(${target} PRIVATE RT_SETUP_${setup} RT_CORES_PER_CHIP=${NUMA_CORES_PER_CHIP})
-
-        set_property(TARGET ${target} APPEND PROPERTY SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/atexit-workaround.c)
-        set_property(TARGET ${target} APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--wrap=atexit")
-
-        add_dump_target(${target})
-    endforeach()
+  cmake_parse_arguments(PARSE_ARGV 1 BENCH "" "SOURCE;PART" "DEFINES")
+  if(NOT BENCH_SOURCE)
+    set(BENCH_SOURCE ${name}.c)
+  endif()
+  set(base ${name})
+  set(defines RT_BENCH_NAME="${name}")
+  if(BENCH_PART)
+    set(base ${name}__${BENCH_PART})
+    list(APPEND defines RT_BENCH_PART="${BENCH_PART}")
+  endif()
+  file(APPEND ${NUMA_BENCH_LIST} "${name} ${base}\n")
+  foreach(setup SINGLE NUMA)
+    string(TOLOWER ${setup} suffix)
+    set(target ${base}.${suffix})
+    add_executable(${target} ${BENCH_SOURCE} numa_rt.c)
+    target_compile_definitions(${target} PRIVATE
+      RT_SETUP_${setup} RT_CORES_PER_CHIP=${NUMA_CORES_PER_CHIP} ${defines} ${BENCH_DEFINES})
+    # The nano-Newlib exit workaround, as for NANO_TEST_TARGETS above
+    set_property(TARGET ${target} APPEND PROPERTY SOURCES
+      ${CMAKE_CURRENT_SOURCE_DIR}/atexit-workaround.c)
+    set_property(TARGET ${target} APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--wrap=atexit")
+    add_dump_target(${target})
+  endforeach()
 endfunction()
 
 add_numa_bench(numa_rt_test)
+add_numa_bench(handoff)
 
+# STREAM in eight parts, one per kernel and placement (stream__copy_shared, ...), which run in
+# parallel: the longest part takes about a quarter of the cycles of the whole benchmark.
+foreach(kernel COPY SCALE ADD TRIAD)
+  string(TOLOWER ${kernel} k)
+  add_numa_bench(stream PART ${k}_shared DEFINES STREAM_KERNEL=${kernel} STREAM_PRIVATE=0)
+  add_numa_bench(stream PART ${k}_private DEFINES STREAM_KERNEL=${kernel} STREAM_SHARED=0)
+endforeach()

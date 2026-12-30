@@ -32,7 +32,7 @@ static void park(void) {
 
 void rt_fail(const char *why) {
     if (rt_tid() == 0) {
-        printf("[BENCH] {\"bench\":\"%s\",\"setup\":\"%s\",\"result\":\"fail\",\"why\":\"%s\"}\n", bench_name, RT_SETUP_NAME, why);
+        printf("[BENCH] {\"bench\":\"%s\",\"setup\":\"%s\",\"result\":\"fail\",\"why\":\"%s\"}\n", RT_BENCH_NAME, RT_SETUP_NAME, why);
     }
     exit(3);
 }
@@ -78,12 +78,18 @@ uint64_t rt_timer_stop(uint64_t start) {
     return rt_cycles() - start;
 }
 
-#define RT_RECORD "[BENCH] {\"bench\":\"%s\",\"setup\":\"%s\",\"chips\":%d,\"cores\":%d,\"threads\":%d,"
+#ifdef RT_BENCH_PART
+#define RT_PART_FIELD "\"part\":\"" RT_BENCH_PART "\","
+#else
+#define RT_PART_FIELD ""
+#endif
+
+#define RT_RECORD "[BENCH] {\"bench\":\"%s\"," RT_PART_FIELD "\"setup\":\"%s\",\"chips\":%d,\"cores\":%d,\"threads\":%d,"
 
 void rt_report(const char *phase, uint64_t cycles, uint64_t ops) {
     if (rt_tid() != 0) { return; }
     printf(RT_RECORD "\"phase\":\"%s\",\"cycles\":%lu,\"ops\":%lu}\n",
-        bench_name, RT_SETUP_NAME, RT_CHIPS, RT_CORES, RT_THREADS,
+        RT_BENCH_NAME, RT_SETUP_NAME, RT_CHIPS, RT_CORES, RT_THREADS,
         phase, (unsigned long)cycles, (unsigned long)ops);
 }
 
@@ -130,7 +136,9 @@ static int run(void) {
     unsigned errors = __atomic_load_n(&CTRL->errors.v, __ATOMIC_ACQUIRE);
 
     if (tid == 0) {
-        printf(RT_RECORD "\"result\":\"%s\"}\n", bench_name, RT_SETUP_NAME, RT_CHIPS, RT_CORES, RT_THREADS, errors ? "fail" : "pass");
+        printf(RT_RECORD "\"result\":\"%s\",\"total_cycles\":%lu}\n",
+           RT_BENCH_NAME, RT_SETUP_NAME, RT_CHIPS, RT_CORES, RT_THREADS, errors ? "fail" : "pass",
+           (unsigned long)rt_cycles());
         __atomic_store_n(&CTRL->magic, 0, __ATOMIC_RELEASE);  // a later run must not see it
     }
     return errors != 0;

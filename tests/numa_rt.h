@@ -1,7 +1,6 @@
 // numa_rt: a small bare-metal runtime for benchmarks
 //
 // writing a benchmark:
-//   const char bench_name[] = "mybench"; // name in the [BENCH] records
 //   int bench_main(unsigned tid) { ... } // runs on every thread. return 0 on success
 // The runtime provides main() and __main(): every hart becomes one thread, tid 0 .. RT_THREADS-1
 // (tid = chip * RT_CORES + hart), all threads start bench_main together, and the run passes
@@ -28,6 +27,9 @@
 
 #ifndef RT_CORES_PER_CHIP
 #error "RT_CORES_PER_CHIP is not set (CMake: NUMA_CORES_PER_CHIP, = NumaParams.coresPerChip)"
+#endif
+#ifndef RT_BENCH_NAME
+#error "RT_BENCH_NAME is not set: build benchmarks with the CMake function add_numa_bench"
 #endif
 
 #if defined(RT_SETUP_SINGLE)
@@ -95,7 +97,6 @@ void rt_report(const char *phase, uint64_t cycles, uint64_t ops);
 // atops this chip's simulation with exit code 3 and a message
 void rt_fail(const char *why) __attribute__((noreturn));
 
-extern const char bench_name[];
 int bench_main(unsigned tid);
 
 #endif
