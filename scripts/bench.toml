@@ -45,6 +45,9 @@ max_cycles = 4_000_000
 [bench.stream]
 max_cycles = 40_000_000
 
+[bench.mt_matmul]
+max_cycles = 20_000_000
+
 # ---- profiles: what to run, run-bench.py -p <name> ----------------------------------------------
 # Settings: the chosen profile's, then the benchmark's, then profile.default's.
 # benchmarks  names as in add_numa_bench. one part of a benchmark as <name>__<part>
@@ -53,7 +56,7 @@ max_cycles = 40_000_000
 # sim_flags   extra simulator flags
 
 [profile.default]
-benchmarks = ["numa_rt_test", "handoff", "stream"]
+benchmarks = ["numa_rt_test", "handoff", "stream", "mt_matmul"]
 setups = ["single", "numa"]
 max_cycles = 100_000_000
 sim_flags = []

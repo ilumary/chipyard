@@ -97,7 +97,7 @@ class WithAdditionalSerialTL(params: testchipip.serdes.SerialTLParams) extends C
 class WithTLSharedWindow(
   link: NumaLink = NumaParams.link,
   withL2p: Boolean = true,
-  l2p: chipyard.numa.InclusiveCacheLevelParams = chipyard.numa.InclusiveCacheLevelParams(nWays = 4, capacityKB = 16)
+  l2p: chipyard.numa.InclusiveCacheLevelParams = chipyard.numa.InclusiveCacheLevelParams(nWays = 8, capacityKB = 512)
 ) extends Config(
   new chipyard.harness.WithSerialTLTiedOff(tieoffs = Some(Seq(1))) ++ // tie off port 1 if simulated alone
   new WithAdditionalSerialTL( // port 1: to the memory chip
@@ -116,7 +116,7 @@ class WithTLSharedWindow(
 class NumaComputeChipConfig(
   cores: Int = 1,
   withL2p: Boolean = true,
-  l2p: chipyard.numa.InclusiveCacheLevelParams = chipyard.numa.InclusiveCacheLevelParams(nWays = 4, capacityKB = 16),
+  l2p: chipyard.numa.InclusiveCacheLevelParams = chipyard.numa.InclusiveCacheLevelParams(nWays = 8, capacityKB = 512),
   link: NumaLink = NumaParams.link
 ) extends Config(
   new WithTLSharedWindow(link, withL2p, l2p) ++
@@ -125,7 +125,7 @@ class NumaComputeChipConfig(
 class NumaMemoryChipConfig(
   ports: Int = 2, // one serial-TL port per compute chip
   l3Ways: Int = 8,
-  l3KB: Int = 512, // L3 capacity; sets = l3KB * 1024 / (64 * l3Ways)
+  l3KB: Int = 1024, // L3 capacity; sets = l3KB * 1024 / (64 * l3Ways)
   link: NumaLink = NumaParams.link
 ) extends Config(
   new chipyard.harness.WithSerialTLTiedOff ++ // no fesvr here; overridden by the chip-to-chip links

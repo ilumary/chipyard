@@ -220,3 +220,6 @@ foreach(kernel COPY SCALE ADD TRIAD)
   add_numa_bench(stream PART ${k}_shared DEFINES STREAM_KERNEL=${kernel} STREAM_PRIVATE=0)
   add_numa_bench(stream PART ${k}_private DEFINES STREAM_KERNEL=${kernel} STREAM_SHARED=0)
 endforeach()
+
+add_numa_bench(mt_matmul PART n48 DEFINES MATMUL_DIM=48)
+add_numa_bench(mt_matmul PART n96 DEFINES MATMUL_DIM=96)

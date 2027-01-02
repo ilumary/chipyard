@@ -47,6 +47,48 @@ TB_PER_CHIP_CYCLE = 2
 ERROR_LINE = re.compile(r'\*\*\* FAILED|assert|%Error|error|"result":"fail"|not found|No rule|timeout', re.I)
 
 running = []
+SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+
+class Live:
+    """Finished lines, and below them, on a terminal, one line per running job, redrawn in place."""
+
+    def __init__(self):
+        self.tty = sys.stdout.isatty()
+        self.shown = 0
+
+    def clear(self):
+        if self.shown:
+            sys.stdout.write(f"\x1b[{self.shown}A\r\x1b[J")
+            self.shown = 0
+
+    def print(self, line):
+        self.clear()
+        print(line, flush=True)
+
+    def show(self, lines):
+        if not self.tty:
+            return
+        self.clear()
+        width = shutil.get_terminal_size().columns - 1
+        sys.stdout.write("".join(line[:width] + "\n" for line in lines))
+        sys.stdout.flush()
+        self.shown = len(lines)
+
+
+live = Live()
+
+
+def running_line(name, t0):
+    spin = SPINNER[int(time.time() * 10) % len(SPINNER)]
+    return f"{spin}      {name} {fmt_time(time.time() - t0)}"
+
+
+def wait(p, name):
+    t0 = time.time()
+    while p.poll() is None:
+        live.show([running_line(name, t0)])
+        time.sleep(0.1)
 
 
 def fmt_time(seconds):
@@ -112,12 +154,12 @@ def build_binaries(runs, jobs):
     log = OUT / "build-binaries.log"
     targets = sorted({f"{r.bench}.{r.binary}" for r in runs})
     p = start(["cmake", "--build", str(BUILDDIR), "-j", str(jobs), "--target", *targets], log)
-    p.wait()
+    wait(p, "building binaries")
     if not finish(p):
-        print("FAIL   building binaries")
+        live.print("FAIL   building binaries")
         show_error(log)
         sys.exit(1)
-    print("built  binaries: " + " ".join(targets))
+    live.print("built  binaries: " + " ".join(targets))
 
 
 def build_simulators(runs, jobs):
@@ -139,20 +181,21 @@ def build_simulators(runs, jobs):
 
     def end(config, p, stamp, log, t0):
         if not finish(p):
-            print(f"FAIL   building {config}")
+            live.print(f"FAIL   building {config}")
             show_error(log)
             return False
         stamp.write_text(f"--threads {threads[config]} --threads-dpi none\n")
-        print(f"built  {config}, {threads[config]} thread(s) ({fmt_time(time.time() - t0)})")
+        live.print(f"built  {config}, {threads[config]} thread(s) ({fmt_time(time.time() - t0)})")
         return True
 
     configs = list(threads)
     first = begin(configs[0])
-    first[0].wait()
+    wait(first[0], f"building {configs[0]}")
     ok = end(configs[0], *first)
     builds = {c: begin(c) for c in configs[1:]} if ok else {}
     while builds:
-        time.sleep(0.5)
+        live.show([running_line(f"building {c}", b[3]) for c, b in builds.items()])
+        time.sleep(0.1)
         for c, b in list(builds.items()):
             if b[0].poll() is not None:
                 ok = end(c, *builds.pop(c)) and ok
@@ -209,7 +252,7 @@ def end_run(r):
     secs = time.time() - r.t0
     cycles = re.findall(r'"total_cycles":(\d+)', text)
     speed = f"{int(cycles[-1]) / 1e6:.1f}M cycles at {int(cycles[-1]) / secs / 1e3:.2f} kHz" if cycles else ""
-    print(f"{'PASS' if r.ok else 'FAIL'}   {r.bench:<28} {r.setup:<8} {fmt_time(secs):<9} {speed}".rstrip())
+    live.print(f"{'PASS' if r.ok else 'FAIL'}   {r.bench:<28} {r.setup:<8} {fmt_time(secs):<9} {speed}".rstrip())
 
 
 def run_all(runs, budget):
@@ -222,11 +265,16 @@ def run_all(runs, budget):
                 start_run(r)
                 active.append(r)
                 free -= r.threads
-        time.sleep(0.5)
+        lines = [running_line(f"{r.bench:<28} {r.setup:<8}", r.t0) for r in active]
+        if pending:
+            lines.append(f"       {len(pending)} waiting")
+        live.show(lines)
+        time.sleep(0.1)
         for r in [r for r in active if r.proc.poll() is not None]:
             active.remove(r)
             free += r.threads
             end_run(r)
+    live.clear()
 
 
 def write_results(runs):
@@ -266,12 +314,13 @@ def main():
 
     log = OUT / "build-binaries.log"
     p = start(["cmake", "-S", str(TESTDIR), "-B", str(BUILDDIR)], log)
-    p.wait()
+    wait(p, "configuring tests/build")
     if not finish(p):
-        print("FAIL   configuring tests/build")
+        live.print("FAIL   configuring tests/build")
         show_error(log)
         sys.exit(1)
     runs = plan(conf)
+    live.clear()
     if args.v:
         for r in runs:
             flags = " " + " ".join(r.sim_flags) if r.sim_flags else ""
@@ -280,7 +329,7 @@ def main():
 
     build_binaries(runs, machine["build_threads"])
     build_simulators(runs, machine["build_threads"])
-    print(f"running {len(runs)} simulations, logs in {OUT}")
+    live.print(f"running {len(runs)} simulations, logs in {OUT}")
     run_all(runs, machine["threads"])
 
     results = write_results(runs)
@@ -304,7 +353,8 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except KeyboardInterrupt:
-        print("\ninterrupted")
+        live.clear()
+        print("interrupted")
         sys.exit(130)
     finally:
         for p in running:
